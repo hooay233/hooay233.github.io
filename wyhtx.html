@@ -32,6 +32,7 @@
   .btn:disabled { opacity: .4; cursor: not-allowed; }
   .btn.primary { background: #2f6fed; border-color: #2f6fed; color: #fff; }
   .btn.primary:hover:not(:disabled) { background: #2559c4; border-color: #2559c4; }
+  .btn.small { padding: 6px 10px; font-size: 13px; }
 
   .status { font-size: 13px; color: #5a6a86; line-height: 1.9; margin-bottom: 12px; }
   .status .ok { color: #12994a; }
@@ -49,6 +50,8 @@
     box-shadow: 0 2px 14px rgba(0,0,0,.12);
     margin-bottom: 12px;
   }
+
+  .save-row { display: flex; flex-wrap: wrap; gap: 8px; }
 
   /* ---------- 裁剪弹窗 ---------- */
   .overlay {
@@ -83,6 +86,16 @@
     box-shadow: 0 0 0 9999px rgba(0,0,0,.5);
     pointer-events: none;
   }
+  .cropper-opts {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; margin-top: 10px;
+  }
+  .chk {
+    font-size: 13px; color: #444;
+    display: flex; align-items: center; gap: 6px;
+    cursor: pointer; user-select: none;
+  }
+  .chk input { width: 16px; height: 16px; cursor: pointer; accent-color: #2f6fed; }
   .dialog-actions {
     display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;
   }
@@ -104,7 +117,10 @@
 
 <div id="result">
   <canvas id="canvas"></canvas>
-  <button class="btn primary" id="btnSave">保存图像</button>
+  <div class="save-row">
+    <button class="btn primary" id="btnSave">保存图像</button>
+    <button class="btn" id="btnSaveLow" style="display:none">保存压低画质版</button>
+  </div>
 </div>
 
 <script>
@@ -123,9 +139,12 @@
   const btnAdjustFace   = document.getElementById('btnAdjustFace');
   const btnGenerate     = document.getElementById('btnGenerate');
   const btnSave         = document.getElementById('btnSave');
+  const btnSaveLow      = document.getElementById('btnSaveLow');
   const statusEl        = document.getElementById('status');
   const resultEl        = document.getElementById('result');
   const canvas          = document.getElementById('canvas');
+
+  const MAX_SAFE_WIDTH = 3500;
 
   /* ==================== 工具函数 ==================== */
   function pickFile() {
@@ -146,6 +165,17 @@
       img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('图片加载失败')); };
       img.src = url;
     });
+  }
+
+  function downloadBlob(blob, filename) {
+    const a = document.createElement('a');
+    const url = URL.createObjectURL(blob);
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
 
   function fmt(n) { return Math.round(n * 10) / 10; }
@@ -183,7 +213,7 @@
 
     const S = Math.round(Math.max(
       220,
-      Math.min(window.innerWidth - 48, window.innerHeight - 250, 440)
+      Math.min(window.innerWidth - 48, window.innerHeight - 290, 440)
     ));
     const C = Math.round(S * 0.86);              // 裁剪正方形边长（视窗坐标系）
     const cropLeft = (S - C) / 2;
@@ -200,6 +230,7 @@
 
     const minS = fit * 0.1;
     const maxS = fit * 30;
+    let limitToImage = false;   // 不超出原图范围
 
     /* ---------- 构建 DOM ---------- */
     const overlay = document.createElement('div');
@@ -214,6 +245,10 @@
               width:${C}px;height:${C}px;
               border-radius:${shape === 'circle' ? '50%' : '0'};"></div>
         </div>
+        <div class="cropper-opts">
+          <label class="chk"><input type="checkbox" class="opt-limit"> 不超出原图范围</label>
+          <button class="btn small" data-act="reset">重置</button>
+        </div>
         <div class="dialog-actions">
           <button class="btn" data-act="cancel">取消</button>
           <button class="btn primary" data-act="ok">确定</button>
@@ -221,8 +256,9 @@
       </div>`;
     document.body.appendChild(overlay);
 
-    const vp    = overlay.querySelector('.vp');
-    const imgEl = overlay.querySelector('.vp-img');
+    const vp       = overlay.querySelector('.vp');
+    const imgEl    = overlay.querySelector('.vp-img');
+    const limitChk = overlay.querySelector('.opt-limit');
 
     imgEl.src = img.src;
     imgEl.style.width  = iw + 'px';
@@ -231,7 +267,32 @@
     function applyTransform() {
       imgEl.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
     }
-    applyTransform();
+
+    // 提交变换：若开启限制，则把裁剪框约束在图片范围内
+    function commit() {
+      if (limitToImage) {
+        // 图片必须至少覆盖裁剪框
+        const minCover = Math.max(C / iw, C / ih);
+        if (s < minCover) s = minCover;
+
+        const minTx = cropLeft + C - iw * s;
+        const minTy = cropTop  + C - ih * s;
+        if (tx > cropLeft) tx = cropLeft;
+        if (tx < minTx)    tx = minTx;
+        if (ty > cropTop)  ty = cropTop;
+        if (ty < minTy)    ty = minTy;
+      }
+      applyTransform();
+    }
+
+    function resetView() {
+      s  = fit;
+      tx = cropLeft + (C - iw * s) / 2;
+      ty = cropTop  + (C - ih * s) / 2;
+      commit();
+    }
+
+    commit();
 
     /* ---------- 缩放 / 平移 ---------- */
     function zoomAt(px, py, factor) {
@@ -284,7 +345,7 @@
         if (dragPrev) {
           tx += p.x - dragPrev.x;
           ty += p.y - dragPrev.y;
-          applyTransform();
+          commit();
         }
         dragPrev = p;
       } else if (pts.size >= 2) {
@@ -293,7 +354,7 @@
           zoomAt(info.mid.x, info.mid.y, info.dist / pinchPrev.dist);
           tx += info.mid.x - pinchPrev.mid.x;
           ty += info.mid.y - pinchPrev.mid.y;
-          applyTransform();
+          commit();
         }
         pinchPrev = info;
       }
@@ -322,8 +383,16 @@
       else if (e.deltaMode === 2) dy *= 100;
       const p = posOf(e);
       zoomAt(p.x, p.y, Math.exp(-dy * 0.0012));
-      applyTransform();
+      commit();
     }, { passive: false });
+
+    /* ---------- 选项 / 重置 ---------- */
+    limitChk.addEventListener('change', () => {
+      limitToImage = limitChk.checked;
+      commit();
+    });
+
+    overlay.querySelector('[data-act="reset"]').addEventListener('click', resetView);
 
     /* ---------- 关闭 / 确认 ---------- */
     function close() {
@@ -447,6 +516,12 @@
     if (!faceRange)   { alert('请先调整「人脸」');     return; }
 
     const M = Math.max(avatarRange.size, faceRange.size);
+
+    // 宽度超过 3500 时提示
+    if (M > MAX_SAFE_WIDTH) {
+      alert('警告：图像宽度超过3500，过大的分辨率可能会导致加载很慢，所以建议保存压低画质版');
+    }
+
     const W = Math.max(1, Math.round(M));
     const H = Math.max(1, Math.round(M * 3.25));
 
@@ -469,6 +544,9 @@
     // 「底部图像」：以底部中间为锚点
     drawCrop(ctx, faceImg, faceRange, 0, H - W, W, W);
 
+    // 超大分辨率时显示「保存压低画质版」
+    btnSaveLow.style.display = (M > MAX_SAFE_WIDTH) ? '' : 'none';
+
     resultEl.classList.add('show');
     resultEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
@@ -480,15 +558,33 @@
     if (!canvas.width || !canvas.height) return;
     canvas.toBlob(blob => {
       if (!blob) { alert('保存失败'); return; }
-      const a = document.createElement('a');
-      const url = URL.createObjectURL(blob);
-      a.href = url;
-      a.download = '头像人脸合并图.jpg';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      downloadBlob(blob, '头像人脸合并图.jpg');
     }, 'image/jpeg', 0.92);
+  });
+
+  /* ==================== 保存压低画质版 ==================== */
+  btnSaveLow.addEventListener('click', () => {
+    if (!canvas.width || !canvas.height) return;
+
+    const scale = Math.min(1, MAX_SAFE_WIDTH / canvas.width);
+    const w = Math.max(1, Math.round(canvas.width * scale));
+    const h = Math.max(1, Math.round(canvas.height * scale));
+
+    const tmp = document.createElement('canvas');
+    tmp.width  = w;
+    tmp.height = h;
+
+    const tctx = tmp.getContext('2d');
+    tctx.fillStyle = '#ffffff';
+    tctx.fillRect(0, 0, w, h);
+    tctx.imageSmoothingEnabled = true;
+    tctx.imageSmoothingQuality = 'high';
+    tctx.drawImage(canvas, 0, 0, w, h);
+
+    tmp.toBlob(blob => {
+      if (!blob) { alert('保存失败'); return; }
+      downloadBlob(blob, '头像人脸合并图-低画质.jpg');
+    }, 'image/jpeg', 0.8);
   });
 
   /* ==================== 初始化 ==================== */
